@@ -1,0 +1,11 @@
+venv/
+.venv/
+.idea/
+__pycache__/
+*.py[cod]
+db.sqlite3
+media/
+*.dxf
+*.dwg
+*.xlsx
+main.py
