@@ -4,3 +4,4 @@ openpyxl==3.1.5
 shapely
 gunicorn
 whitenoise
+dwgtodxf
