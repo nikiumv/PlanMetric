@@ -45,11 +45,15 @@ def convert_dwg_to_dxf(dwg_path):
     if dxf.exists():
         dxf.unlink()
 
-    exe = shutil.which('dwg2dxf') or shutil.which('dwg2dxf.exe')
-    if not exe:
-        local = Path(__file__).resolve().parent.parent / 'dwg2dxf.exe'
-        if local.exists():
-            exe = str(local)
+    base_dir = Path(__file__).resolve().parent.parent
+    candidates = [
+        shutil.which('dwg2dxf'),
+        shutil.which('dwg2dxf.exe'),
+        str(base_dir / 'dwg2dxf.exe'),
+        str(base_dir / 'dwg2dxf'),
+        str(base_dir / 'bin' / 'dwg2dxf'),
+    ]
+    exe = next((c for c in candidates if c and Path(c).exists()), None)
     if not exe:
         raise RuntimeError('Не найден конвертер dwg2dxf (LibreDWG). Используйте DXF.')
 
