@@ -15,14 +15,13 @@ SECRET_KEY = os.environ.get(
 # В облаке DEBUG=False, локально можно запустить с DEBUG=True
 DEBUG = os.environ.get('DEBUG', 'False') == 'True'
 
-ALLOWED_HOSTS = ['*']
+ALLOWED_HOSTS = ['*', '.netrun.io']
 
-# Доверенные источники для POST/DELETE запросов (CSRF) по HTTPS
 CSRF_TRUSTED_ORIGINS = [
     'https://planmetric.de4.netrun.io',
-    'http://127.0.0.1:8000',
-    'http://localhost:8000',
 ]
+
+STATIC_ROOT = BASE_DIR / 'staticfiles'
 
 INSTALLED_APPS = [
     'django.contrib.admin',
