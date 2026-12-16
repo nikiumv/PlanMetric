@@ -292,7 +292,11 @@ if (page === 'library') {
   main.innerHTML = head('АРХИТЕКТУРНАЯ КОЛЛЕКЦИЯ','Библиотека','Изучайте архитектурные планы и готовьте экспликации.')
     + `<div class="filters"><input id="search" placeholder="Поиск по названию или архитектору"><select id="architect"><option value="">Все архитекторы</option>${[...new Set(collection.map(x=>x[1]))].map(x=>`<option>${x}</option>`).join('')}</select></div>
        <p class="notice" id="count"></p><div class="grid three library" id="cards"></div>
-       <dialog id="modal"><div class="row spread"><h3 id="title"></h3><button class="outline" id="close">Закрыть ×</button></div><img id="drawing" alt="Архитектурный план"><p><a id="pdf" target="_blank" class="btn">Открыть исходный PDF</a></p></dialog>`;
+       <dialog id="modal"><div class="row spread"><h3 id="title"></h3><button class="outline" id="close">Закрыть ×</button></div><img id="drawing" alt="Архитектурный план"><p class="row" style="gap:8px;flex-wrap:wrap">
+  <a id="pdf" target="_blank" class="btn">Открыть PDF</a>
+  <a id="dxf" class="btn outline" download>Скачать DXF</a>
+  <a id="dwg" class="btn outline" download>Скачать DWG</a>
+</p></dialog>`;
   function render() {
     let q = $('#search').value.toLowerCase(), a = $('#architect').value;
     let c = collection.map((x,i) => ({x,i})).filter(({x}) => x.join(' ').toLowerCase().includes(q) && (!a || x[1] === a));
@@ -303,6 +307,8 @@ if (page === 'library') {
       $('#title').textContent = collection[i][0];
       $('#drawing').src = `/static/assets/thumb${i}.png`;
       $('#pdf').href = `/static/assets/drawing${i}.pdf`;
+      $('#dxf').href = `/static/assets/drawing${i}.dxf`;
+$('#dwg').href = `/static/assets/drawing${i}.dwg`;
       $('#modal').showModal();
     });
     document.querySelectorAll('.library .art').forEach(el => el.onclick = () => el.parentElement.querySelector('button').click());

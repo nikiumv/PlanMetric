@@ -8,3 +8,5 @@ media/
 *.dxf
 *.dwg
 *.xlsx
+!static/assets/drawing*.dxf
+!static/assets/drawing*.dwg
