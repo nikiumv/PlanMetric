@@ -6,6 +6,7 @@ from collections import Counter
 from pathlib import Path
 
 import ezdxf
+from ezdxf import bbox as ezbbox
 from ezdxf import path as ezpath
 
 try:
@@ -27,6 +28,17 @@ def scale_to_m2(units):
     return 1e-6
 
 
+def scale_length(units):
+    u = (units or '').strip().lower()
+    if u in ('mm', 'миллиметры', 'мм'):
+        return 0.001
+    if u in ('cm', 'сантиметры', 'см'):
+        return 0.01
+    if u in ('m', 'метры', 'м'):
+        return 1.0
+    return 0.001
+
+
 def polygon_area(points):
     if len(points) < 3:
         return 0.0
@@ -39,53 +51,111 @@ def polygon_area(points):
     return abs(s) / 2.0
 
 
+def entity_center_xy(entity):
+    """Возвращает (x, y) центра bbox или первой точки для сообщения об ошибке."""
+    try:
+        ext = ezbbox.extents([entity], fast=True)
+        if ext.has_data:
+            return ((ext.extmin.x + ext.extmax.x) / 2.0,
+                    (ext.extmin.y + ext.extmax.y) / 2.0)
+    except Exception:
+        pass
+    try:
+        if entity.dxftype() == 'LINE':
+            return (entity.dxf.start.x, entity.dxf.start.y)
+        if entity.dxftype() == 'CIRCLE':
+            return (entity.dxf.center.x, entity.dxf.center.y)
+        if entity.dxftype() == 'LWPOLYLINE':
+            pts = list(entity.get_points('xy'))
+            if pts:
+                return pts[0][0], pts[0][1]
+    except Exception:
+        pass
+    return None
+
+
+def fmt_xy(xy, length_scale):
+    if not xy:
+        return ''
+    x, y = xy[0] * length_scale, xy[1] * length_scale
+    return f' (X: {x:.2f}, Y: {y:.2f})'
+
+
+def entity_label(entity, length_scale, prefix=''):
+    handle = getattr(entity.dxf, 'handle', '')
+    xy = entity_center_xy(entity)
+    h = f'{prefix}Handle #{handle}' if handle else f'{prefix}{entity.dxftype()}'
+    return h + fmt_xy(xy, length_scale)
+
+
 def convert_dwg_to_dxf(dwg_path):
     dwg = Path(dwg_path)
+    if not dwg.exists():
+        raise RuntimeError(f'Файл не найден: {dwg.name}')
+    if dwg.stat().st_size == 0:
+        raise RuntimeError(f'Файл пустой: {dwg.name}')
+
     dxf = dwg.with_suffix('.dxf')
     if dxf.exists():
         dxf.unlink()
 
-    # 1. Пробуем системный конвертер (если появится на Linux/Windows)
-    exe = (
-        shutil.which('dwg2dxf')
-        or shutil.which('dwg2dxf.exe')
-        or shutil.which('dwgtodxf')
-    )
-    if exe:
-        proc = subprocess.run([exe, '-o', str(dxf), str(dwg)], capture_output=True, text=True)
-        if proc.returncode == 0 and dxf.exists():
-            return str(dxf)
-        proc = subprocess.run([exe, str(dwg), str(dxf)], capture_output=True, text=True)
-        if proc.returncode == 0 and dxf.exists():
-            return str(dxf)
+    base_dir = Path(__file__).resolve().parent.parent
+    candidates = [
+        shutil.which('dwg2dxf'),
+        shutil.which('dwg2dxf.exe'),
+        shutil.which('dwgtodxf'),
+        str(base_dir / 'dwg2dxf.exe'),
+        str(base_dir / 'dwg2dxf'),
+        str(base_dir / 'bin' / 'dwg2dxf'),
+    ]
+    exe = next((c for c in candidates if c and Path(c).exists()), None)
 
-    # 2. Пробуем Python-библиотеку dwgtodxf
-    last_err = 'модуль dwgtodxf не создал файл DXF'
+    if exe:
+        for args in ([exe, '-o', str(dxf), str(dwg)], [exe, str(dwg), str(dxf)]):
+            proc = subprocess.run(args, capture_output=True, text=True)
+            if proc.returncode == 0 and dxf.exists():
+                return str(dxf)
+
+    last_err = 'внешний конвертер dwg2dxf не найден'
     try:
         import dwgtodxf
         if hasattr(dwgtodxf, 'to_dxf'):
             dwgtodxf.to_dxf(str(dwg), str(dxf))
         elif hasattr(dwgtodxf, 'convert'):
             dwgtodxf.convert(str(dwg), str(dxf))
-        elif hasattr(dwgtodxf, 'dwg2dxf'):
-            dwgtodxf.dwg2dxf(str(dwg), str(dxf))
         else:
             dwgtodxf.convert_dwg_to_dxf(str(dwg), str(dxf))
     except Exception as exc:
         last_err = str(exc)
 
-    if dxf.exists():
+    if dxf.exists() and dxf.stat().st_size > 0:
         return str(dxf)
 
-    raise RuntimeError(f'Не удалось конвертировать DWG в DXF: {last_err}. Используйте DXF.')
+    raise RuntimeError(
+        f'Ошибка конвертации DWG→DXF файла {dwg.name}: {last_err}'
+    )
 
 
 def read_dxf_safe(path):
+    """Возвращает (doc, список_ошибок_структуры_DXF)."""
+    p = Path(path)
+    if not p.exists() or p.stat().st_size == 0:
+        raise RuntimeError(f'DXF-файл пустой или не создан: {p.name}')
+
+    errors = []
     try:
-        return ezdxf.readfile(path)
-    except Exception:
-        doc, _auditor = ezdxf.recover.readfile(path)
-        return doc
+        doc = ezdxf.readfile(str(p))
+        return doc, errors
+    except Exception as exc:
+        errors.append(f'Стандартное чтение DXF не удалось ({exc}), выполняется восстановление через ezdxf.recover')
+        try:
+            doc, auditor = ezdxf.recover.readfile(str(p))
+            if getattr(auditor, 'has_errors', False):
+                for e in getattr(auditor, 'errors', [])[:10]:
+                    errors.append(f'Ошибка структуры DXF: {e}')
+            return doc, errors
+        except Exception as exc2:
+            raise RuntimeError(f'Не удалось прочитать DXF-файл {p.name}: {exc2}')
 
 
 def flatten_entity_points(entity, sagitta=0.02):
@@ -135,90 +205,268 @@ def is_room_layer(layer):
 def hatch_polygon(entity):
     try:
         paths = list(ezpath.from_hatch(entity))
-    except Exception:
-        return None
+    except Exception as exc:
+        return None, f'Битые границы штриховки: {exc}'
     pts_list = []
     for p in paths:
         pts = [(v.x, v.y) for v in p.flattening(0.02)]
         if len(pts) >= 3:
             pts_list.append(pts)
     if not pts_list:
-        return None
+        return None, 'У штриховки нет замкнутых границ'
     pts_list.sort(key=lambda pts: abs(polygon_area(pts)), reverse=True)
     try:
         poly = Polygon(pts_list[0], pts_list[1:])
-        return poly if poly.is_valid and not poly.is_empty else None
-    except Exception:
-        return None
+        if not poly.is_valid or poly.is_empty:
+            return None, 'Некорректный/самопересекающийся контур штриховки'
+        return poly, None
+    except Exception as exc:
+        return None, f'Ошибка построения полигона штриховки: {exc}'
 
 
 def collect_wall_fill_geoms(all_entities):
-    if not HAS_SHAPELY:
-        return []
     geoms = []
+    if not HAS_SHAPELY:
+        return geoms
     for e in all_entities:
         if e.dxftype() == 'HATCH' and is_wall_fill_layer(layer_lower(e)):
-            poly = hatch_polygon(e)
+            poly, _err = hatch_polygon(e)
             if poly:
                 geoms.append(poly)
     return geoms
 
 
-def extract_explicit_room_polys(all_entities, scale):
-    """Замкнутые полилинии/штриховки, явно относящиеся к помещениям."""
-    if not HAS_SHAPELY:
-        return []
-    polys = []
+def check_spline_entity(entity, scale, length_scale):
+    """Пытается восстановить/посчитать сплайн. Возвращает (area, issue_or_None)."""
+    label = entity_label(entity, length_scale)
+    layer = getattr(entity.dxf, 'layer', '0') or '0'
+
+    # 1. Попытка стандартного разворота
+    try:
+        pts = flatten_entity_points(entity, 0.05)
+        if len(pts) >= 3 and (getattr(entity, 'closed', False) or is_geometrically_closed(pts, eps=1.0)):
+            area = polygon_area(pts) * scale
+            return area, {
+                'name': label,
+                'type': 'Сплайн (восстановлен)',
+                'layer': layer,
+                'reason': 'Сплайн был разомкнут/повреждён; площадь посчитана по уплощённому контуру'
+            }
+        return 0.0, {
+            'name': label,
+            'type': 'Сплайн',
+            'layer': layer,
+            'reason': 'Сплайн не замкнут: концы не совпадают'
+        }
+    except Exception as exc:
+        pass
+
+    # 2. Запасной ремонт по контрольным/аппроксимирующим точкам
+    try:
+        pts = []
+        for attr in ('fit_points', 'control_points'):
+            raw = getattr(entity, attr, None)
+            if raw:
+                pts = [(p[0], p[1]) for p in raw if len(p) >= 2]
+                if len(pts) >= 3:
+                    break
+        if len(pts) >= 3:
+            area = polygon_area(pts) * scale
+            return area, {
+                'name': label,
+                'type': 'Сплайн (запасной расчёт)',
+                'layer': layer,
+                'reason': 'Битый сплайн: применён запасной расчёт площади по контрольным точкам'
+            }
+    except Exception:
+        pass
+
+    return 0.0, {
+        'name': label,
+        'type': 'Сплайн',
+        'layer': layer,
+        'reason': 'Битый сплайн: не удалось развернуть геометрию и восстановить контур'
+    }
+
+
+def extract_explicit_rooms_and_issues(all_entities, scale, length_scale):
+    rooms = []
+    issues = []
+
     for e in all_entities:
         et = e.dxftype()
         layer = getattr(e.dxf, 'layer', '0') or '0'
+        label = entity_label(e, length_scale)
+
         if is_wall_fill_layer(layer):
+            # Штриховки стен не считаем помещениями, но проверим на битость
+            if et == 'HATCH':
+                _poly, err = hatch_polygon(e)
+                if err:
+                    issues.append({
+                        'name': label,
+                        'type': 'Штриховка (стена)',
+                        'layer': layer,
+                        'reason': err,
+                    })
             continue
 
-        pts = None
-        kind = None
-
-        if et == 'HATCH' and is_room_layer(layer):
-            poly = hatch_polygon(e)
-            if poly:
-                polys.append((poly, layer, 'Помещение (штриховка)'))
+        if et == 'HATCH':
+            poly, err = hatch_polygon(e)
+            if err:
+                issues.append({
+                    'name': label,
+                    'type': 'Штриховка',
+                    'layer': layer,
+                    'reason': err,
+                })
+            elif poly and is_room_layer(layer):
+                rooms.append((poly, layer, 'Помещение (штриховка)'))
             continue
 
         if et in ('LWPOLYLINE', 'POLYLINE'):
             if et == 'LWPOLYLINE':
                 raw = [(p[0], p[1]) for p in e.get_points('xy')]
                 closed = e.closed or is_geometrically_closed(raw)
+                if not closed and len(raw) >= 2:
+                    gap = math.hypot(raw[-1][0] - raw[0][0], raw[-1][1] - raw[0][1]) * length_scale
+                    if gap <= 0.05:
+                        closed = True
+                        raw.append(raw[0])
+                    else:
+                        issues.append({
+                            'name': label,
+                            'type': 'Полилиния',
+                            'layer': layer,
+                            'reason': f'Полилиния не замкнута: разрыв {gap:.2f} м между началом и концом',
+                        })
+                        continue
+                if closed and len(raw) >= 3:
+                    poly = Polygon(raw)
+                    if not poly.is_valid:
+                        issues.append({
+                            'name': label,
+                            'type': 'Полилиния',
+                            'layer': layer,
+                            'reason': 'Самопересекающийся или некорректный контур полилинии',
+                        })
+                    elif poly.area * scale > 0:
+                        kind = 'Помещение (полилиния)' if is_room_layer(layer) else 'Контур (полилиния)'
+                        rooms.append((poly, layer, kind))
             else:
                 raw = [(v.dxf.location.x, v.dxf.location.y) for v in e.vertices]
                 closed = e.is_closed or is_geometrically_closed(raw)
-            if closed and len(raw) >= 3:
-                pts = raw
-                kind = 'Помещение (полилиния)'
-        elif et == 'MPOLYGON':
-            pts = flatten_entity_points(e, 0.05)
-            kind = 'Помещение (полигон)'
-        elif et == 'CIRCLE':
-            r = e.dxf.radius
-            pts = [(e.dxf.center.x + r * math.cos(a), e.dxf.center.y + r * math.sin(a))
-                   for a in [i * math.pi / 16 for i in range(32)]]
-            kind = 'Помещение (окружность)'
-        elif et == 'ELLIPSE':
-            pts = flatten_entity_points(e, 0.05)
-            kind = 'Помещение (эллипс)'
+                if not closed:
+                    issues.append({
+                        'name': label,
+                        'type': 'Полилиния (3D/2D)',
+                        'layer': layer,
+                        'reason': 'Полилиния не замкнута',
+                    })
+                elif len(raw) >= 3:
+                    poly = Polygon(raw)
+                    if poly.is_valid:
+                        rooms.append((poly, layer, 'Контур (полилиния)'))
 
-        if pts and len(pts) >= 3:
-            poly = Polygon(pts)
-            if poly.is_valid and poly.area > 0:
-                polys.append((poly, layer, kind))
-    return polys
+        elif et == 'MPOLYGON':
+            try:
+                pts = flatten_entity_points(e, 0.05)
+                if len(pts) >= 3:
+                    poly = Polygon(pts)
+                    if poly.is_valid:
+                        rooms.append((poly, layer, 'Помещение (полигон)'))
+                    else:
+                        issues.append({
+                            'name': label,
+                            'type': 'Полигон',
+                            'layer': layer,
+                            'reason': 'Некорректный полигон',
+                        })
+            except Exception as exc:
+                issues.append({
+                    'name': label,
+                    'type': 'Полигон',
+                    'layer': layer,
+                    'reason': f'Ошибка чтения полигона: {exc}',
+                })
+
+        elif et == 'CIRCLE':
+            try:
+                r = e.dxf.radius
+                cx, cy = e.dxf.center.x, e.dxf.center.y
+                pts = [(cx + r * math.cos(a), cy + r * math.sin(a))
+                       for a in [i * math.pi / 16 for i in range(32)]]
+                poly = Polygon(pts)
+                if r <= 0:
+                    issues.append({
+                        'name': label,
+                        'type': 'Окружность',
+                        'layer': layer,
+                        'reason': 'Нулевой радиус окружности',
+                    })
+                else:
+                    rooms.append((poly, layer, 'Окружность'))
+            except Exception as exc:
+                issues.append({
+                    'name': label,
+                    'type': 'Окружность',
+                    'layer': layer,
+                    'reason': f'Ошибка чтения окружности: {exc}',
+                })
+
+        elif et == 'ELLIPSE':
+            try:
+                pts = flatten_entity_points(e, 0.05)
+                if len(pts) >= 3:
+                    poly = Polygon(pts)
+                    if poly.is_valid:
+                        rooms.append((poly, layer, 'Эллипс'))
+                    else:
+                        issues.append({
+                            'name': label,
+                            'type': 'Эллипс',
+                            'layer': layer,
+                            'reason': 'Некорректный эллипс',
+                        })
+            except Exception as exc:
+                issues.append({
+                    'name': label,
+                    'type': 'Эллипс',
+                    'layer': layer,
+                    'reason': f'Ошибка чтения эллипса: {exc}',
+                })
+
+        elif et == 'SPLINE':
+            area, issue = check_spline_entity(e, scale, length_scale)
+            if issue:
+                issues.append(issue)
+            if area > 0:
+                try:
+                    pts = flatten_entity_points(e, 0.05)
+                    if len(pts) >= 3:
+                        poly = Polygon(pts)
+                        if poly.is_valid:
+                            rooms.append((poly, layer, 'Сплайн'))
+                except Exception:
+                    pass
+
+        elif et in ('REGION', '3DSOLID', 'SURFACE', 'BODY', 'WIPEOUT'):
+            issues.append({
+                'name': label,
+                'type': et,
+                'layer': layer,
+                'reason': 'Неподдерживаемый тип объекта (площадь не рассчитана)',
+            })
+
+    return rooms, issues
 
 
 def collect_lines(all_entities):
-    """Собирает все линейные сегменты из LINE/ARC/открытых полилиний."""
     lines = []
     for e in all_entities:
         et = e.dxftype()
         layer = getattr(e.dxf, 'layer', '0') or '0'
+        handle = getattr(e.dxf, 'handle', '')
         pts = None
         if et == 'LINE':
             s, en = e.dxf.start, e.dxf.end
@@ -238,15 +486,14 @@ def collect_lines(all_entities):
         for i in range(len(pts) - 1):
             a, b = pts[i], pts[i + 1]
             if math.hypot(b[0] - a[0], b[1] - a[1]) > 1e-9:
-                lines.append((LineString([a, b]), layer))
+                lines.append((LineString([a, b]), layer, handle))
     return lines
 
 
-def bridge_gaps(line_entries, snap_tol, max_gap):
-    """Сшивает близкие концы и замыкает коллинеарные разрывы (двери/окна)."""
-    segs = [ls for ls, _ in line_entries]
+def bridge_gaps(line_entries, snap_tol, max_gap, length_scale):
+    segs = [ls for ls, _, _ in line_entries]
     if not segs:
-        return []
+        return [], []
 
     merged = unary_union(segs)
     if isinstance(merged, LineString):
@@ -266,6 +513,7 @@ def bridge_gaps(line_entries, snap_tol, max_gap):
         endpoints.append((p1, p0, ls))
 
     added = []
+    gap_issues = []
     used = set()
 
     for i, (p, q, ls_i) in enumerate(endpoints):
@@ -280,7 +528,6 @@ def bridge_gaps(line_entries, snap_tol, max_gap):
             if d < 1e-9 or d > best_d:
                 continue
 
-            # направление текущего конца (от q к p) и другой линии (от q2 к p2)
             dx1, dy1 = p[0] - q[0], p[1] - q[1]
             dx2, dy2 = p2[0] - q2[0], p2[1] - q2[1]
             l1 = math.hypot(dx1, dy1)
@@ -290,7 +537,6 @@ def bridge_gaps(line_entries, snap_tol, max_gap):
 
             vx, vy = p2[0] - p[0], p2[1] - p[1]
             lv = math.hypot(vx, vy)
-
             cos1 = abs((dx1 * vx + dy1 * vy) / (l1 * lv))
             cos2 = abs((dx2 * vx + dy2 * vy) / (l2 * lv))
             if cos1 > 0.96 and cos2 > 0.96:
@@ -300,15 +546,37 @@ def bridge_gaps(line_entries, snap_tol, max_gap):
         if best:
             j, p2 = best
             if best_d <= snap_tol:
+                used.add(i)
+                used.add(j)
                 continue
             added.append(LineString([p, p2]))
+            mid_x = (p[0] + p2[0]) / 2.0
+            mid_y = (p[1] + p2[1]) / 2.0
+            gap_issues.append({
+                'name': f'Разрыв контура · (X: {mid_x * length_scale:.2f}, Y: {mid_y * length_scale:.2f})',
+                'type': 'Контур стен',
+                'layer': '-',
+                'reason': f'Зазор {best_d * length_scale:.2f} м сшит автоматически',
+            })
             used.add(i)
             used.add(j)
 
-    return parts + added
+    # Оставшиеся незамкнутые концы
+    for i, (p, q, _ls) in enumerate(endpoints):
+        if i in used:
+            continue
+        gap_issues.append({
+            'name': f'Свободный конец · (X: {p[0] * length_scale:.2f}, Y: {p[1] * length_scale:.2f})',
+            'type': 'Контур стен',
+            'layer': '-',
+            'reason': 'Незамкнутый контур: свободный конец линии/дуги (возможно, проём)',
+        })
+
+    return parts + added, gap_issues
 
 
-def extract_rooms_from_lines(all_entities, scale, wall_fills):
+def extract_rooms_from_lines(all_entities, scale, length_scale, wall_fills):
+    issues = []
     if not HAS_SHAPELY:
         return [], [{
             'name': 'Помещения',
@@ -321,7 +589,7 @@ def extract_rooms_from_lines(all_entities, scale, wall_fills):
     if not line_entries:
         return [], []
 
-    all_pts = [pt for ls, _ in line_entries for pt in ls.coords]
+    all_pts = [pt for ls, _, _ in line_entries for pt in ls.coords]
     minx = min(p[0] for p in all_pts)
     maxx = max(p[0] for p in all_pts)
     miny = min(p[1] for p in all_pts)
@@ -329,15 +597,14 @@ def extract_rooms_from_lines(all_entities, scale, wall_fills):
     diag = math.hypot(maxx - minx, maxy - miny) or 1.0
 
     snap_tol = diag * 0.0005
-    max_gap = diag * 0.08  # ~ширина дверного проёма относительно размера плана
+    max_gap = diag * 0.08
 
-    parts = bridge_gaps(line_entries, snap_tol, max_gap)
+    parts, gap_issues = bridge_gaps(line_entries, snap_tol, max_gap, length_scale)
+    issues.extend(gap_issues[:30])  # не заваливать сотнями однотипных
+
     merged = unary_union(parts)
-
-    # Прямой polygonize
     polys = list(polygonize(merged))
 
-    # Если не вышло — пробуем морфологическое замыкание мелких разрывов
     if not polys:
         r = max_gap * 0.45
         try:
@@ -346,55 +613,64 @@ def extract_rooms_from_lines(all_entities, scale, wall_fills):
         except Exception:
             polys = []
 
-    # Сопоставление слоёв для каждого полигона
     rooms = []
+    rejected = []
+
     for poly in polys:
         if poly.is_empty or not poly.is_valid:
             continue
         area_m2 = poly.area * scale
-        if area_m2 < 0.8:  # отбрасываем мелкие пустоты/стены
-            continue
-
-        # Толщина/узость: отбрасываем вытянутые полосы стен
         perim_m = poly.length * math.sqrt(scale)
         min_width_m = (2 * area_m2 / perim_m) if perim_m > 0 else 0
-        if min_width_m < 0.45:
-            continue
 
         rp = poly.representative_point()
         if wall_fills and any(g.contains(rp) for g in wall_fills):
             continue
 
-        # Слой по границе
+        cx, cy = rp.x * length_scale, rp.y * length_scale
+
+        if area_m2 < 0.8:
+            rejected.append({
+                'name': f'Контур · (X: {cx:.2f}, Y: {cy:.2f})',
+                'type': 'Контур',
+                'layer': '-',
+                'reason': f'Отброшен: слишком малая площадь {area_m2:.2f} м² (возможно, пустота/проём)',
+            })
+            continue
+
+        if min_width_m < 0.45:
+            rejected.append({
+                'name': f'Контур · (X: {cx:.2f}, Y: {cy:.2f})',
+                'type': 'Контур',
+                'layer': '-',
+                'reason': f'Отброшен: слишком узкий контур (ширина ~{min_width_m:.2f} м, площадь {area_m2:.2f} м²)',
+            })
+            continue
+
         boundary = poly.exterior
         layers = []
-        for ls, lay in line_entries:
+        for ls, lay, _h in line_entries:
             if boundary.intersects(ls):
                 layers.append(lay)
         layer_name = Counter(layers).most_common(1)[0][0] if layers else 'Помещения'
-
         rooms.append((poly, layer_name, 'Помещение (контур стен)'))
 
-    # Убираем вложенные дубли и внешний контур здания, если внутри есть комнаты
+    # Вложенные дубли / внешний контур
     filtered = []
     for i, (p, lay, kind) in enumerate(rooms):
-        contains_count = 0
-        for j, (p2, _, _) in enumerate(rooms):
-            if i != j and p.contains(p2):
-                contains_count += 1
+        contains_count = sum(1 for j, (p2, _, _) in enumerate(rooms) if i != j and p.contains(p2))
         if contains_count >= 2:
-            # это общий внешний контур, а не помещение
             continue
         filtered.append((p, lay, kind))
 
-    # Удаляем сильные перекрытия
     final = []
     for p, lay, kind in sorted(filtered, key=lambda x: x[0].area, reverse=True):
         if any(p.intersection(f[0]).area / max(p.area, 1e-9) > 0.5 for f in final):
             continue
         final.append((p, lay, kind))
 
-    return final, []
+    issues.extend(rejected[:30])
+    return final, issues
 
 
 def process_drawing(file_path, units, progress_cb=None):
@@ -405,6 +681,9 @@ def process_drawing(file_path, units, progress_cb=None):
         if progress_cb:
             progress_cb(v)
 
+    if not p.exists() or p.stat().st_size == 0:
+        raise RuntimeError(f'Файл {p.name} пустой или не найден')
+
     progress(5)
     if ext == '.dwg':
         progress(10)
@@ -412,34 +691,42 @@ def process_drawing(file_path, units, progress_cb=None):
     elif ext == '.dxf':
         dxf_path = file_path
     else:
-        raise RuntimeError('Поддерживаются только DWG и DXF')
+        raise RuntimeError(f'Файл {p.name}: поддерживаются только DWG и DXF')
 
     progress(25)
-    doc = read_dxf_safe(dxf_path)
+    doc, dxf_errors = read_dxf_safe(dxf_path)
     msp = doc.modelspace()
     all_entities = list(iter_entities(msp, doc))
+
     print('DXF types:', Counter(e.dxftype() for e in all_entities), flush=True)
     print('Layers:', Counter(getattr(e.dxf, 'layer', '0') for e in all_entities), flush=True)
 
+    length_scale = scale_length(units)
     scale = scale_to_m2(units)
-    progress(45)
 
+    issues = [{
+        'name': 'Структура DXF',
+        'type': 'DXF',
+        'layer': '-',
+        'reason': err,
+    } for err in dxf_errors]
+
+    progress(45)
     wall_fills = collect_wall_fill_geoms(all_entities)
 
-    # 1) Явные помещения (полилинии/штриховки комнатных слоёв)
-    explicit = extract_explicit_room_polys(all_entities, scale)
+    explicit_rooms, explicit_issues = extract_explicit_rooms_and_issues(all_entities, scale, length_scale)
+    issues.extend(explicit_issues)
     progress(65)
 
-    # 2) Помещения из линий стен
-    line_rooms, issues = extract_rooms_from_lines(all_entities, scale, wall_fills)
+    line_rooms, line_issues = extract_rooms_from_lines(all_entities, scale, length_scale, wall_fills)
+    issues.extend(line_issues)
     progress(85)
 
-    candidates = explicit + line_rooms
-
-    # Фильтрация и дедупликация
+    candidates = explicit_rooms + line_rooms
     rooms = []
     for poly, lay, kind in sorted(candidates, key=lambda x: x[0].area, reverse=True):
-        if poly.area * scale < 0.8:
+        area_m2 = poly.area * scale
+        if area_m2 < 0.8:
             continue
         rp = poly.representative_point()
         if wall_fills and any(g.contains(rp) for g in wall_fills):
@@ -454,8 +741,9 @@ def process_drawing(file_path, units, progress_cb=None):
         area_m2 = round(poly.area * scale, 2)
         if area_m2 <= 0:
             continue
+        rp = poly.representative_point()
         rows.append({
-            'name': f'Помещение #{idx}',
+            'name': f'Помещение #{idx} (X: {rp.x * length_scale:.1f}, Y: {rp.y * length_scale:.1f})',
             'type': kind,
             'layer': lay,
             'area': area_m2,
@@ -467,12 +755,21 @@ def process_drawing(file_path, units, progress_cb=None):
             'name': 'Помещения',
             'type': 'Контур',
             'layer': '-',
-            'reason': 'Замкнутые контуры помещений не найдены. Проверьте слой помещений или замкнутость стен.'
+            'reason': 'Замкнутые контуры помещений не найдены. Проверьте слой помещений и замкнутость стен.'
         })
 
-    print(f'Результат: rows={len(rows)}, issues={len(issues)}, area={total_area:.2f}', flush=True)
+    # Уникализация проблем
+    seen = set()
+    unique_issues = []
+    for it in issues:
+        key = (it.get('name'), it.get('type'), it.get('layer'), it.get('reason'))
+        if key not in seen:
+            seen.add(key)
+            unique_issues.append(it)
+
+    print(f'Результат: rows={len(rows)}, issues={len(unique_issues)}, area={total_area:.2f}', flush=True)
     progress(100)
-    return rows, issues, round(total_area, 2)
+    return rows, unique_issues, round(total_area, 2)
 
 
 def start_processing(project_id):
@@ -485,6 +782,7 @@ def _run_processing(project_id):
     from .models import Project
 
     close_old_connections()
+    project = None
     try:
         project = Project.objects.get(pk=project_id)
         project.status = 'processing'
@@ -506,10 +804,13 @@ def _run_processing(project_id):
             error='',
         )
     except Exception as exc:
+        msg = str(exc)
+        if project is not None and project.name and project.name not in msg:
+            msg = f'Файл {project.name}: {msg}'
         Project.objects.filter(pk=project_id).update(
             status='failed',
             progress=100,
-            error=str(exc),
+            error=msg,
         )
     finally:
         close_old_connections()

@@ -238,12 +238,13 @@ async function loadProjectDetail(id) {
 
 function renderResults(p) {
   const r = p.rows || [];
+  const issuesCount = (p.issues || []).length;
   main.innerHTML = head('РЕЗУЛЬТАТЫ АНАЛИЗА','Экспликация и площади','Проект: ' + esc(p.name),'<button id="export">↓ Экспорт в Excel (XLSX)</button>')
     + `<div class="grid four">${stat('Сумма площадей',fmt(sum(r))+' м²','dark')}${stat('Рассчитано объектов',r.length)}${stat('Обработано слоёв',new Set(r.map(x=>x.layer)).size)}${stat('Статус обработки','Завершено','green')}</div>
        <div class="grid section result-grid"><div class="panel green center"><small>PLANMETRIC ASSISTANT</small><img class="happy-cat" tabindex="0" role="button" aria-label="Поговорить с Метрием" style="width:100%;margin:24px 0" src="/static/assets/metric-results.svg" alt="Метрий"><small>МЕТРИЙ · ГЛАВНЫЙ АРХИТЕКТОР</small><h2>Расчёт завершён!</h2><p class="cat-note" aria-live="polite">Ваша экспликация готова.</p></div>
        <div class="panel"><h3>Таблица экспликации</h3><div class="filters"><input id="search" placeholder="Поиск по объектам"><select id="layer"><option value="">Все слои</option>${[...new Set(r.map(x=>x.layer))].map(x=>`<option>${esc(x)}</option>`).join('')}</select></div>
        <div class="tablewrap"><table><thead><tr><th>№</th><th>Наименование</th><th>Тип объекта</th><th>Слой</th><th id="sort" tabindex="0" style="cursor:pointer">Площадь, м² ↕</th></tr></thead><tbody id="rows"></tbody></table></div><hr><div class="row spread"><b>Сумма площадей (все)</b><b>${fmt(sum(r))} м²</b></div></div></div>
-       <div class="panel green row spread section"><div><b>Обработка завершена</b><p class="muted">Сумма контуров может отличаться от площади здания.</p></div>${link(4,'Проверить чертёж →','btn outline')}</div>
+       <div class="panel green row spread section"><div><b>Обработка завершена</b><p class="muted">Сумма контуров может отличаться от площади здания.</p>${issuesCount ? `<p class="error">Обнаружено проблемных объектов: ${issuesCount}. <a href="check.html?id=${p.id}">Открыть проверку чертежа →</a></p>` : ''}</div>${link(4,'Проверить чертёж →','btn outline')}</div>
        <div class="row spread section">${link(1,'← Загрузить новый файл','btn outline')}<button id="save">Сохранить проект</button></div>`;
   let sort = 0;
   function render() {
@@ -270,7 +271,7 @@ function renderCheck(p) {
     + `<div class="grid three">${stat('Проверено объектов',n,'dark')}${stat('Готовы к расчёту',rows.length,'green')}${stat('Требуют внимания',issues.length,'warn')}</div>
        <div class="panel section"><h3>Результаты проверки</h3><div class="row"><div class="ring">${percent}%</div><div><b>${rows.length} из ${n} объектов готовы к расчёту</b><p>Проверка ограничена поддерживаемыми геометрическими объектами.</p></div></div></div>
        <div class="panel section"><h3>Объекты, требующие внимания</h3>
-       <table><thead><tr><th>№</th><th>Тип объекта</th><th>Слой</th><th>Причина</th></tr></thead><tbody>${issues.map(x => `<tr><td>${esc(x.name)}</td><td>${esc(x.type)}</td><td>${esc(x.layer)}</td><td class="error">${esc(x.reason)}</td></tr>`).join('') || '<tr><td colspan="4">Проблемных объектов нет</td></tr>'}</tbody></table>
+       <div class="tablewrap"><table><thead><tr><th>Объект / координаты</th><th>Тип объекта</th><th>Слой</th><th>Причина</th></tr></thead><tbody>${issues.map(x => `<tr><td>${esc(x.name)}</td><td>${esc(x.type)}</td><td>${esc(x.layer)}</td><td class="error">${esc(x.reason)}</td></tr>`).join('') || '<tr><td colspan="4">Проблемных объектов нет</td></tr>'}</tbody></table></div>
        <div class="panel warn section"><b>Рекомендация</b><p>Замкните указанные полилинии в CAD-программе и загрузите файл повторно.</p></div></div>
        <div class="row spread section">${link(1,'Загрузить новый файл','btn outline')}<a class="btn" href="results.html?id=${p.id}">Перейти к экспликации →</a></div>`;
   initMascot();
