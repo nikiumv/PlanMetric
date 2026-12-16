@@ -14,4 +14,5 @@ urlpatterns = [
     path('api/projects/', views.api_projects, name='api_projects'),
     path('api/projects/<int:pk>/', views.api_project_detail, name='api_project_detail'),
     path('api/projects/<int:pk>/export/', views.api_project_export, name='api_project_export'),
+    path('health/', views.health, name='health'),
 ]

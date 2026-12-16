@@ -182,3 +182,7 @@ from django.http import HttpResponse
 
 def health(request):
     return HttpResponse("ok")
+from django.http import HttpResponse
+
+def health(request):
+    return HttpResponse("ok")
