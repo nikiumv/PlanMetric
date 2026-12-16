@@ -45,22 +45,39 @@ def convert_dwg_to_dxf(dwg_path):
     if dxf.exists():
         dxf.unlink()
 
-    base_dir = Path(__file__).resolve().parent.parent
-    candidates = [
-        shutil.which('dwg2dxf'),
-        shutil.which('dwg2dxf.exe'),
-        str(base_dir / 'dwg2dxf.exe'),
-        str(base_dir / 'dwg2dxf'),
-        str(base_dir / 'bin' / 'dwg2dxf'),
-    ]
-    exe = next((c for c in candidates if c and Path(c).exists()), None)
-    if not exe:
-        raise RuntimeError('Не найден конвертер dwg2dxf (LibreDWG). Используйте DXF.')
+    # 1. Пробуем системный конвертер (если появится на Linux/Windows)
+    exe = (
+        shutil.which('dwg2dxf')
+        or shutil.which('dwg2dxf.exe')
+        or shutil.which('dwgtodxf')
+    )
+    if exe:
+        proc = subprocess.run([exe, '-o', str(dxf), str(dwg)], capture_output=True, text=True)
+        if proc.returncode == 0 and dxf.exists():
+            return str(dxf)
+        proc = subprocess.run([exe, str(dwg), str(dxf)], capture_output=True, text=True)
+        if proc.returncode == 0 and dxf.exists():
+            return str(dxf)
 
-    proc = subprocess.run([exe, '-o', str(dxf), str(dwg)], capture_output=True, text=True)
-    if proc.returncode != 0 or not dxf.exists():
-        raise RuntimeError(f'Ошибка конвертации DWG→DXF: {proc.stderr.strip() or proc.stdout.strip()}')
-    return str(dxf)
+    # 2. Пробуем Python-библиотеку dwgtodxf
+    last_err = 'модуль dwgtodxf не создал файл DXF'
+    try:
+        import dwgtodxf
+        if hasattr(dwgtodxf, 'to_dxf'):
+            dwgtodxf.to_dxf(str(dwg), str(dxf))
+        elif hasattr(dwgtodxf, 'convert'):
+            dwgtodxf.convert(str(dwg), str(dxf))
+        elif hasattr(dwgtodxf, 'dwg2dxf'):
+            dwgtodxf.dwg2dxf(str(dwg), str(dxf))
+        else:
+            dwgtodxf.convert_dwg_to_dxf(str(dwg), str(dxf))
+    except Exception as exc:
+        last_err = str(exc)
+
+    if dxf.exists():
+        return str(dxf)
+
+    raise RuntimeError(f'Не удалось конвертировать DWG в DXF: {last_err}. Используйте DXF.')
 
 
 def read_dxf_safe(path):
