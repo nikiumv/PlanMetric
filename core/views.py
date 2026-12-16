@@ -178,3 +178,7 @@ def api_project_export(request, pk):
     )
     response['Content-Disposition'] = f'attachment; filename="explication_{project.pk}.xlsx"'
     return response
+from django.http import HttpResponse
+
+def health(request):
+    return HttpResponse("ok")
