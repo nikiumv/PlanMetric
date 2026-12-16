@@ -70,9 +70,10 @@ function wireDrop(home) {
     $('#filename').textContent = f.name;
         if (home) {
       $('#filename').textContent = f.name + ' — загрузка…';
-      const fd = new FormData();
+           const fd = new FormData();
       fd.append('file', f);
       fd.append('units', 'mm');
+      fd.append('mode', 'rooms');
       apiFetch('/api/projects/', { method: 'POST', body: fd })
         .then(res => res.json().then(d => ({ ok: res.ok, d })))
         .then(({ ok, d }) => {
@@ -139,8 +140,12 @@ if (page === 'upload') {
     + steps(0)
     + `<div class="grid two"><div class="panel"><h3>Выберите файл</h3>${drop()}<p class="notice">ⓘ После загрузки проверьте единицы измерения чертежа.</p></div>
        <div class="panel green"><h3>Подготовка чертежа</h3><div class="art prep-art"><img src="/static/assets/contour.png" alt="План"></div><hr><p>✓ Используйте замкнутые контуры</p><p>✓ Проверьте единицы измерения</p><p>✓ Организуйте объекты по слоям</p></div></div>
-       <section class="section"><h2>Параметры обработки</h2><div class="panel grid two">
+      <section class="section"><h2>Параметры обработки</h2><div class="panel grid three">
        <div><label for="units">Единицы исходного чертежа</label><select id="units"><option value="">Выберите единицы измерения</option><option value="mm">Миллиметры</option><option value="cm">Сантиметры</option><option value="m">Метры</option></select></div>
+       <div><label for="mode">Режим расчёта</label><select id="mode">
+         <option value="rooms">Площади помещений</option>
+         <option value="wall_hatches">Площади штриховок стен</option>
+       </select></div>
        <div><label>Единицы результата</label><input value="Квадратные метры (м²)" readonly></div></div></section>
        <div class="row spread section"><small id="status">Выберите файл и единицы измерения.</small><button id="start" disabled>Начать обработку →</button></div>`;
   wireDrop(false);
@@ -154,9 +159,10 @@ if (page === 'upload') {
     const btn = $('#start');
     btn.disabled = true;
     $('#status').textContent = 'Загрузка файла на сервер…';
-    const fd = new FormData();
+        const fd = new FormData();
     fd.append('file', selectedFile);
     fd.append('units', $('#units').value);
+    fd.append('mode', $('#mode') ? $('#mode').value : 'rooms');
     try {
       const res = await apiFetch('/api/projects/', { method: 'POST', body: fd });
       const data = await res.json();
@@ -239,20 +245,36 @@ async function loadProjectDetail(id) {
 function renderResults(p) {
   const r = p.rows || [];
   const issuesCount = (p.issues || []).length;
-  main.innerHTML = head('РЕЗУЛЬТАТЫ АНАЛИЗА','Экспликация и площади','Проект: ' + esc(p.name),'<button id="export">↓ Экспорт в Excel (XLSX)</button>')
-    + `<div class="grid four">${stat('Сумма площадей',fmt(sum(r))+' м²','dark')}${stat('Рассчитано объектов',r.length)}${stat('Обработано слоёв',new Set(r.map(x=>x.layer)).size)}${stat('Статус обработки','Завершено','green')}</div>
+  const totalArea = (p.area !== undefined && p.area !== null) ? Number(p.area) : sum(r);
+  const modeLabel = p.mode === 'wall_hatches' ? 'Штриховки стен' : 'Помещения';
+
+  main.innerHTML = head(
+    'РЕЗУЛЬТАТЫ АНАЛИЗА',
+    'Экспликация и площади',
+    'Проект: ' + esc(p.name) + ' · Режим: ' + modeLabel,
+    '<button id="export">↓ Экспорт в Excel (XLSX)</button>'
+  ) + `<div class="grid four">${stat('Сумма площадей', fmt(totalArea) + ' м²', 'dark')}${stat('Рассчитано объектов', r.length)}${stat('Обработано слоёв', new Set(r.map(x => x.layer)).size)}${stat('Статус обработки', 'Завершено', 'green')}</div>
        <div class="grid section result-grid"><div class="panel green center"><small>PLANMETRIC ASSISTANT</small><img class="happy-cat" tabindex="0" role="button" aria-label="Поговорить с Метрием" style="width:100%;margin:24px 0" src="/static/assets/metric-results.svg" alt="Метрий"><small>МЕТРИЙ · ГЛАВНЫЙ АРХИТЕКТОР</small><h2>Расчёт завершён!</h2><p class="cat-note" aria-live="polite">Ваша экспликация готова.</p></div>
-       <div class="panel"><h3>Таблица экспликации</h3><div class="filters"><input id="search" placeholder="Поиск по объектам"><select id="layer"><option value="">Все слои</option>${[...new Set(r.map(x=>x.layer))].map(x=>`<option>${esc(x)}</option>`).join('')}</select></div>
-       <div class="tablewrap"><table><thead><tr><th>№</th><th>Наименование</th><th>Тип объекта</th><th>Слой</th><th id="sort" tabindex="0" style="cursor:pointer">Площадь, м² ↕</th></tr></thead><tbody id="rows"></tbody></table></div><hr><div class="row spread"><b>Сумма площадей (все)</b><b>${fmt(sum(r))} м²</b></div></div></div>
-       <div class="panel green row spread section"><div><b>Обработка завершена</b><p class="muted">Сумма контуров может отличаться от площади здания.</p>${issuesCount ? `<p class="error">Обнаружено проблемных объектов: ${issuesCount}. <a href="check.html?id=${p.id}">Открыть проверку чертежа →</a></p>` : ''}</div>${link(4,'Проверить чертёж →','btn outline')}</div>
-       <div class="row spread section">${link(1,'← Загрузить новый файл','btn outline')}<button id="save">Сохранить проект</button></div>`;
+       <div class="panel"><h3>Таблица экспликации</h3><div class="filters"><input id="search" placeholder="Поиск по номеру, названию или слою"><select id="layer"><option value="">Все слои</option>${[...new Set(r.map(x => x.layer))].map(x => `<option>${esc(x)}</option>`).join('')}</select></div>
+       <div class="tablewrap"><table><thead><tr><th>№</th><th>Номер</th><th>Наименование</th><th>Тип объекта</th><th>Слой</th><th id="sort" tabindex="0" style="cursor:pointer">Площадь, м² ↕</th></tr></thead><tbody id="rows"></tbody></table></div><hr><div class="row spread"><b>Сумма площадей (все)</b><b>${fmt(totalArea)} м²</b></div></div></div>
+       <div class="panel green row spread section"><div><b>Обработка завершена</b><p class="muted">Сумма контуров может отличаться от площади здания.</p>${issuesCount ? `<p class="error">Обнаружено проблемных объектов: ${issuesCount}. <a href="check.html?id=${p.id}">Открыть проверку чертежа →</a></p>` : ''}</div>${link(4, 'Проверить чертёж →', 'btn outline')}</div>
+       <div class="row spread section">${link(1, '← Загрузить новый файл', 'btn outline')}<button id="save">Сохранить проект</button></div>`;
+
   let sort = 0;
   function render() {
-    let q = $('#search').value.toLowerCase(), l = $('#layer').value;
-    let rr = r.filter(x => (!l || x.layer === l) && Object.values(x).join(' ').toLowerCase().includes(q));
-    if (sort) rr = [...rr].sort((a,b) => sort * (a.area - b.area));
-    $('#rows').innerHTML = rr.map(x => `<tr><td>${r.indexOf(x)+1}</td><td>${esc(x.name)}</td><td>${esc(x.type)}</td><td>${esc(x.layer)}</td><td>${fmt(x.area)}</td></tr>`).join('') || '<tr><td colspan="5">Нет объектов</td></tr>';
+    const q = $('#search').value.toLowerCase();
+    const l = $('#layer').value;
+    let rr = r.filter(x =>
+      (!l || x.layer === l) &&
+      [x.number, x.name, x.type, x.layer].join(' ').toLowerCase().includes(q)
+    );
+    if (sort) rr = [...rr].sort((a, b) => sort * (a.area - b.area));
+
+    $('#rows').innerHTML = rr.map((x, i) =>
+      `<tr><td>${i + 1}</td><td>${esc(x.number ?? '—')}</td><td>${esc(x.name)}</td><td>${esc(x.type)}</td><td>${esc(x.layer)}</td><td>${fmt(x.area)}</td></tr>`
+    ).join('') || '<tr><td colspan="6">Нет объектов</td></tr>';
   }
+
   $('#search').oninput = render;
   $('#layer').onchange = render;
   $('#sort').onclick = () => { sort = sort === 1 ? -1 : 1; render(); };
@@ -267,13 +289,18 @@ function renderCheck(p) {
   const rows = p.rows || [], issues = p.issues || [];
   const n = rows.length + issues.length;
   const percent = n ? Math.round(rows.length / n * 100) : 0;
-  main.innerHTML = head('КОНТРОЛЬ ГЕОМЕТРИИ','Проверка чертежа','Проверьте геометрические объекты перед расчётом площадей.')
-    + `<div class="grid three">${stat('Проверено объектов',n,'dark')}${stat('Готовы к расчёту',rows.length,'green')}${stat('Требуют внимания',issues.length,'warn')}</div>
+
+  main.innerHTML = head(
+    'КОНТРОЛЬ ГЕОМЕТРИИ',
+    'Проверка чертежа',
+    'Проверьте геометрические объекты перед расчётом площадей.'
+  ) + `<div class="grid three">${stat('Проверено объектов', n, 'dark')}${stat('Готовы к расчёту', rows.length, 'green')}${stat('Требуют внимания', issues.length, 'warn')}</div>
        <div class="panel section"><h3>Результаты проверки</h3><div class="row"><div class="ring">${percent}%</div><div><b>${rows.length} из ${n} объектов готовы к расчёту</b><p>Проверка ограничена поддерживаемыми геометрическими объектами.</p></div></div></div>
        <div class="panel section"><h3>Объекты, требующие внимания</h3>
        <div class="tablewrap"><table><thead><tr><th>Объект / координаты</th><th>Тип объекта</th><th>Слой</th><th>Причина</th></tr></thead><tbody>${issues.map(x => `<tr><td>${esc(x.name)}</td><td>${esc(x.type)}</td><td>${esc(x.layer)}</td><td class="error">${esc(x.reason)}</td></tr>`).join('') || '<tr><td colspan="4">Проблемных объектов нет</td></tr>'}</tbody></table></div>
        <div class="panel warn section"><b>Рекомендация</b><p>Замкните указанные полилинии в CAD-программе и загрузите файл повторно.</p></div></div>
-       <div class="row spread section">${link(1,'Загрузить новый файл','btn outline')}<a class="btn" href="results.html?id=${p.id}">Перейти к экспликации →</a></div>`;
+       <div class="row spread section">${link(1, 'Загрузить новый файл', 'btn outline')}<a class="btn" href="results.html?id=${p.id}">Перейти к экспликации →</a></div>`;
+
   initMascot();
 }
 

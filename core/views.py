@@ -1,8 +1,8 @@
-from django.views.decorators.csrf import ensure_csrf_cookie
 import io
 
 from django.http import HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, render
+from django.views.decorators.csrf import ensure_csrf_cookie
 from openpyxl import Workbook
 
 from .logic import start_processing
@@ -19,10 +19,11 @@ def _page(request, template):
     return render(request, template)
 
 
-# ---------- Страницы ----------
 @ensure_csrf_cookie
 def index(request):
     return _page(request, 'index.html')
+
+
 @ensure_csrf_cookie
 def upload_page(request):
     return _page(request, 'upload.html')
@@ -53,11 +54,15 @@ def projects_page(request):
     return _page(request, 'projects.html')
 
 
-# ---------- API ----------
+def health(request):
+    return HttpResponse("ok")
+
+
 def _project_to_dict(p, full=False):
     data = {
         'id': p.id,
         'name': p.name,
+        'mode': getattr(p, 'mode', 'rooms'),
         'status': p.status,
         'progress': p.progress,
         'error': p.error,
@@ -80,11 +85,17 @@ def api_projects(request):
 
     if request.method == 'GET':
         qs = Project.objects.filter(session_key=session_key)
-        return JsonResponse({'projects': [_project_to_dict(p) for p in qs]}, json_dumps_params={'ensure_ascii': False})
+        return JsonResponse(
+            {'projects': [_project_to_dict(p) for p in qs]},
+            json_dumps_params={'ensure_ascii': False}
+        )
 
     if request.method == 'POST':
         uploaded = request.FILES.get('file')
         units = request.POST.get('units', 'mm')
+        mode = request.POST.get('mode', 'rooms')
+        if mode not in ('rooms', 'wall_hatches'):
+            mode = 'rooms'
 
         if not uploaded:
             return JsonResponse({'error': 'Файл не передан'}, status=400)
@@ -96,7 +107,6 @@ def api_projects(request):
         if not (name_lower.endswith('.dwg') or name_lower.endswith('.dxf')):
             return JsonResponse({'error': 'Допустимы только файлы DWG и DXF'}, status=400)
 
-        # Проверка содержимого, а не только расширения
         head = uploaded.read(2048)
         uploaded.seek(0)
         if name_lower.endswith('.dwg'):
@@ -118,6 +128,7 @@ def api_projects(request):
             name=uploaded.name,
             file=uploaded,
             units=units,
+            mode=mode,
             status='queued',
             progress=0,
         )
@@ -128,6 +139,7 @@ def api_projects(request):
             'status': project.status,
             'progress': project.progress,
             'name': project.name,
+            'mode': project.mode,
         }, status=201)
 
     return JsonResponse({'error': 'Метод не поддерживается'}, status=405)
@@ -158,15 +170,19 @@ def api_project_export(request, pk):
     wb = Workbook()
     ws = wb.active
     ws.title = 'Экспликация'
-    ws.append(['Наименование', 'Тип объекта', 'Слой', 'Площадь, м²'])
+    ws.append(['Номер', 'Наименование', 'Тип объекта', 'Слой', 'Площадь, м²'])
 
-    for row in (project.rows or []):
+    rows = project.rows or []
+    for i, row in enumerate(rows, start=1):
         ws.append([
+            row.get('number') or i,
             row.get('name', ''),
             row.get('type', ''),
             row.get('layer', ''),
             row.get('area', 0),
         ])
+
+    ws.append(['', 'Итого', '', '', project.area])
 
     buf = io.BytesIO()
     wb.save(buf)
@@ -178,11 +194,3 @@ def api_project_export(request, pk):
     )
     response['Content-Disposition'] = f'attachment; filename="explication_{project.pk}.xlsx"'
     return response
-from django.http import HttpResponse
-
-def health(request):
-    return HttpResponse("ok")
-from django.http import HttpResponse
-
-def health(request):
-    return HttpResponse("ok")
